@@ -105,7 +105,8 @@ function get_player($field,$id)
       // чтобы страница списка матчей командной лиги открывалась без зависаний.
       if (poste('action') == 'list' && $is_team_tournament) {
           if ($is_team_game) {
-              $name_reiting = !empty($aRes['name']) ? '<div class="p-1 f14NewDis' . $is_win_class . '">' .$aRes['name'] . '</div>' : '';
+              $team_name = htmlspecialchars(stripslashes((string)$aRes['name']));
+              $name_reiting = $team_name !== '' ? '<div class="p-1 f14NewDis' . $is_win_class . '">' . $team_name . '</div>' : '';
           } else {
               $player_name_to_display = !empty($aRes['name']) ? $aRes['name'] : '';
               $player_reiting_to_display = !empty($aRes['beg_reiting']) ? round($aRes['beg_reiting']) : 0;

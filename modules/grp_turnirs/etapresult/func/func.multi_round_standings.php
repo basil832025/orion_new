@@ -40,8 +40,8 @@ function multi_round_calculate(array $rounds, array $participants, array $matche
         $rows[$id] = [
             'name' => $participant['name'] ?? '#'.$id,
             'clubRating' => (float)($participant['club_rating'] ?? 0),
-            'played' => 0, 'wins' => 0, 'points' => 0, 'setsFor' => 0, 'setsAgainst' => 0,
-            'roundPoints' => [], 'opponentPoints' => [],
+            'played' => 0, 'wins' => 0, 'points' => 0,
+            'roundPoints' => [], 'opponentPoints' => [], 'opponentSets' => [],
         ];
     }
 
@@ -78,10 +78,13 @@ function multi_round_calculate(array $rounds, array $participants, array $matche
             $row['played']++;
             $row['wins'] += (int)($points === 2);
             $row['points'] += $points;
-            $row['setsFor'] += $setsFor;
-            $row['setsAgainst'] += $setsAgainst;
             $row['roundPoints'][$roundId] = ($row['roundPoints'][$roundId] ?? 0) + $points;
             $row['opponentPoints'][$opponent] = ($row['opponentPoints'][$opponent] ?? 0) + $points;
+            $sets = $row['opponentSets'][$opponent] ?? ['for' => 0, 'against' => 0];
+            $row['opponentSets'][$opponent] = [
+                'for' => $sets['for'] + $setsFor,
+                'against' => $sets['against'] + $setsAgainst,
+            ];
             unset($row);
         }
     }
@@ -98,12 +101,18 @@ function multi_round_calculate(array $rounds, array $participants, array $matche
     $missingRatings = [];
     foreach ($rows as &$row) {
         $headToHead = 0;
+        $row['headToHeadSetsFor'] = 0;
+        $row['headToHeadSetsAgainst'] = 0;
         foreach ($row['opponentPoints'] as $opponent => $points) {
             if ($rows[$opponent]['points'] === $row['points']) {
                 $headToHead += $points;
+                $row['headToHeadSetsFor'] += $row['opponentSets'][$opponent]['for'];
+                $row['headToHeadSetsAgainst'] += $row['opponentSets'][$opponent]['against'];
             }
         }
-        $row['rank'] = [$row['points'], $headToHead, $row['setsFor'] - $row['setsAgainst']];
+        $row['rank'] = [
+            $row['points'], $headToHead, $row['headToHeadSetsFor'] - $row['headToHeadSetsAgainst'],
+        ];
         if ($row['clubRating'] <= 0) {
             $missingRatings[implode(':', $row['rank'])] = true;
         }
@@ -158,7 +167,7 @@ function multi_round_render(int $turnirId, array $rounds, bool $isDoubles): stri
         $html .= $heading.multi_round_escape($round['name_etap']).'</th>';
     }
     $html .= $heading.'Очки всього</th>'.$heading.'Особисті зустрічі</th>'
-        .$heading.'Сети (+/−)</th>'.$heading.'Рейтинг клубу</th></tr></thead><tbody>';
+        .$heading.'Сети в особистих зустрічах (+/−)</th>'.$heading.'Рейтинг клубу</th></tr></thead><tbody>';
     $previousRank = null;
     $place = 0;
     foreach ($rows as $index => $row) {
@@ -173,7 +182,9 @@ function multi_round_render(int $turnirId, array $rounds, bool $isDoubles): stri
             $html .= $cell.($row['roundPoints'][$round['id']] ?? '—').'</td>';
         }
         $html .= $cell.'<strong>'.$row['points'].'</strong></td>'.$cell.$row['rank'][1].'</td>'.$cell
-            .$row['setsFor'].'–'.$row['setsAgainst'].' ('.sprintf('%+d', $row['rank'][2]).')</td>'
+            .($row['headToHeadSetsFor'] || $row['headToHeadSetsAgainst']
+                ? $row['headToHeadSetsFor'].'–'.$row['headToHeadSetsAgainst'].' ('.sprintf('%+d', $row['rank'][2]).')'
+                : '—').'</td>'
             .$cell.($row['clubRating'] > 0 ? rtrim(rtrim(number_format($row['clubRating'], 2, '.', ''), '0'), '.') : '—')
             .'</td></tr>';
     }

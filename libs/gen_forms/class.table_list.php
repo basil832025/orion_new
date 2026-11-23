@@ -873,6 +873,12 @@ class ListTable extends ActionModule
                                 break;
                                 
                                 case 'anyaction':
+                                    $is_team_lineups = $this->module === 'reiting' && $val['action'] === 'team_lineups';
+                                    $game_number = (int)($vData['pair_number'] ?? 0);
+                                    if ($is_team_lineups && $game_number >= 1 && $game_number <= 3) {
+                                        $this->content .= '<td></td>';
+                                        break;
+                                    }
                                     $svg_mobile='';
                                     $desctop =  ($_SESSION['width_body']<768) ? 0 : 1;
                                    if (!empty($val['svg_mobile']) && !$desctop)
@@ -910,10 +916,15 @@ class ListTable extends ActionModule
                                     } elseif (!empty($val['action']) && $val['action'] == 'remove_from_team') {
                                         $img_html = '<img height="21px" src="img/delete.gif" border="0">';
                                     }
+                                    $action_label = '';
+                                    if ($is_team_lineups && in_array($game_number, [4, 5], true)) {
+                                        $img_html = '<span class="fs-5 fw-bold" aria-hidden="true">⇄</span>';
+                                        $action_label = ' title="Замінити гравця" aria-label="Замінити гравця"';
+                                    }
                                     $this->content .= '<td align="center">'.(empty($val['action'])?'<a href="#" <img  src="img/plus_.png" height="20px" border="0"></a>' :
   
             '<a href="#' . (!empty($val['module'])?$val['module']:$this->module) .'-'.$val['action'].'-' .(!empty($val['name_field_child']) ? $val['name_field_child'] :
-                                    'id') . '=' . $vData['id'].$post_params.'"  class="ajax_send">'.$svg_mobile.$img_html.'</a></td>');
+                                    'id') . '=' . $vData['id'].$post_params.'" class="ajax_send"'.$action_label.'>'.$svg_mobile.$img_html.'</a></td>');
                                 break;
                             case 'goto_modact':
 

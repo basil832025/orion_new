@@ -424,67 +424,34 @@ statistic_player_online($form['pl_id_2'],$turnir_id);
 // Вспомогательная функция для создания игры из пары (используется для активации 4-й и 5-й игр)
 if (!function_exists('createGameFromPair')) {
     function createGameFromPair($pair, $turnir_id, $etap_id, $match_id, $team_a_id, $team_b_id) {
-        $team_a_player_id = (int)$pair['team_a_player_id'];
-        $team_b_player_id = (int)$pair['team_b_player_id'];
+        global $dsn;
         $pair_number = (int)$pair['pair_number'];
-        
-        if ($team_a_player_id <= 0 || $team_b_player_id <= 0) {
-            wLog('ERROR: createGameFromPair - invalid player IDs: team_a_player='.$team_a_player_id.', team_b_player='.$team_b_player_id);
-            return false;
-        }
-        
-        // Получаем рейтинги игроков
-        $player1_info = db_row('SELECT * FROM '.T_PLAYERS.' WHERE id='.$team_a_player_id);
-        $player2_info = db_row('SELECT * FROM '.T_PLAYERS.' WHERE id='.$team_b_player_id);
-        
-        if (empty($player1_info) || empty($player2_info)) {
-            wLog('ERROR: createGameFromPair - player not found: player1='.(!empty($player1_info) ? 'found' : 'NOT FOUND').', player2='.(!empty($player2_info) ? 'found' : 'NOT FOUND'));
-            return false;
-        }
-        
-        $sql_reit1 = 'SELECT id, end_reiting FROM `'.T_TURNIR_PLAYERS.'` WHERE turnir_id<'.$turnir_id.' AND player_id='.$team_a_player_id.' ORDER BY turnir_id DESC LIMIT 1';
-        $aReit1 = db_row($sql_reit1);
-        $reiting1 = !empty($aReit1['end_reiting']) ? $aReit1['end_reiting'] : '';
-        $start1 = !empty($player1_info['start_reiting']) ? $player1_info['start_reiting'] : 0;
-        $reiting1 = (!empty($reiting1) && $reiting1 > 0) ? $reiting1 : $start1;
-        
-        $sql_reit2 = 'SELECT id, end_reiting FROM `'.T_TURNIR_PLAYERS.'` WHERE turnir_id<'.$turnir_id.' AND player_id='.$team_b_player_id.' ORDER BY turnir_id DESC LIMIT 1';
-        $aReit2 = db_row($sql_reit2);
-        $reiting2 = !empty($aReit2['end_reiting']) ? $aReit2['end_reiting'] : '';
-        $start2 = !empty($player2_info['start_reiting']) ? $player2_info['start_reiting'] : 0;
-        $reiting2 = (!empty($reiting2) && $reiting2 > 0) ? $reiting2 : $start2;
-        
-        $insert_game = db_query('INSERT INTO '.T_REITING.' SET 
-            pl_id_1='.$team_a_player_id.',
-            pl_id_2='.$team_b_player_id.',
-            turnir_id='.$turnir_id.',
-            etap_id='.$etap_id.',
-            match_id="'.addslashes($match_id).'",
-            pair_number='.$pair_number.',
-            team_a_id='.$team_a_id.',
-            team_b_id='.$team_b_id.',
-            rt_id_1_beg='.$reiting1.',
-            rt_id_2_beg='.$reiting2.',
-            diff_1=0,
-            diff_2=0,
-            set_1=0,
-            set_2=0,
-            groups_pred1=0,
-            groups_pred2=0,
-            grp_num_pred1=0,
-            grp_num_pred2=0,
-            mesto_all_pred1=0,
-            mesto_all_pred2=0,
-            no_send=0,
-            break_1=0,
-            break_2=0,
-            start_game="",
-            end_game="",
-            table_game=0,
-            auto=1');
-        
-        if ($insert_game) {
-            wLog('Successfully created game from pair: match_id='.$match_id.', pair_number='.$pair_number.', pl_id_1='.$team_a_player_id.', pl_id_2='.$team_b_player_id);
+        $turnir_id = (int)$turnir_id;
+        $etap_id = (int)$etap_id;
+
+        // Read the saved pair during the insert so a concurrent substitution is reflected in the game.
+        $insert_game = db_query('INSERT INTO '.T_REITING.' (
+            pl_id_1, pl_id_2, turnir_id, etap_id, match_id, pair_number, team_a_id, team_b_id,
+            rt_id_1_beg, rt_id_2_beg, diff_1, diff_2, set_1, set_2, groups_pred1, groups_pred2,
+            grp_num_pred1, grp_num_pred2, mesto_all_pred1, mesto_all_pred2, no_send,
+            break_1, break_2, start_game, end_game, table_game, auto
+        )
+        SELECT p.team_a_player_id, p.team_b_player_id, '.$turnir_id.', p.etap_id, p.match_id, p.pair_number,
+            '.(int)$team_a_id.', '.(int)$team_b_id.',
+            COALESCE((SELECT CASE WHEN tp.end_reiting > 0 THEN tp.end_reiting END
+                FROM '.T_TURNIR_PLAYERS.' tp WHERE tp.turnir_id<'.$turnir_id.' AND tp.player_id=a.id
+                ORDER BY tp.turnir_id DESC LIMIT 1), a.start_reiting, 0),
+            COALESCE((SELECT CASE WHEN tp.end_reiting > 0 THEN tp.end_reiting END
+                FROM '.T_TURNIR_PLAYERS.' tp WHERE tp.turnir_id<'.$turnir_id.' AND tp.player_id=b.id
+                ORDER BY tp.turnir_id DESC LIMIT 1), b.start_reiting, 0),
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "", "", 0, 1
+        FROM bs_team_pairs p
+        JOIN '.T_PLAYERS.' a ON a.id=p.team_a_player_id
+        JOIN '.T_PLAYERS.' b ON b.id=p.team_b_player_id
+        WHERE p.match_id="'.addslashes($match_id).'" AND p.etap_id='.$etap_id.' AND p.pair_number='.$pair_number);
+
+        if ($insert_game && mysqli_affected_rows($dsn) > 0) {
+            wLog('Successfully created game from pair: match_id='.$match_id.', pair_number='.$pair_number);
             return true;
         } else {
             wLog('ERROR: Failed to create game from pair: match_id='.$match_id.', pair_number='.$pair_number);

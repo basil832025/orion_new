@@ -413,7 +413,7 @@ if ($is_team_league) {
              if (!empty($search_list)) {
                  foreach ($search_list as $row) {
                      if (!empty($row['name'])) {
-                         $search_options .= '<option value="'.(int)$row['id'].'">'.htmlspecialchars($row['name']).'</option>';
+                         $search_options .= '<option value="'.(int)$row['id'].'">'.htmlspecialchars(stripslashes($row['name'])).'</option>';
                      }
                  }
              }
@@ -563,7 +563,7 @@ if ($is_team_league) {
                 if (!empty($search_list)) {
                     foreach ($search_list as $row) {
                         if (!empty($row['name'])) {
-                            $search_options .= '<option value="'.(int)$row['id'].'">'.htmlspecialchars($row['name']).'</option>';
+                            $search_options .= '<option value="'.(int)$row['id'].'">'.htmlspecialchars(stripslashes($row['name'])).'</option>';
                         }
                     }
                 }

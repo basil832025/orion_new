@@ -42,6 +42,12 @@ class team_lineupsAction extends ActionModule {
             $this->savePairs();
             return;
         }
+
+        if (!empty($_POST['save_substitution'])) {
+            $this->saveSubstitution();
+            $this->show();
+            return;
+        }
         
         // Отображаем интерфейс
         $this->show();
@@ -675,8 +681,199 @@ class team_lineupsAction extends ActionModule {
         return $result;
     }
     
+    private function substitutionPairs(array $game): array
+    {
+        if (!empty($game['pair_number']) || empty($game['match_id'])
+            || !in_array((int)$game['set_1'], [1, 2], true)
+            || !in_array((int)$game['set_2'], [1, 2], true)
+            || (int)$game['set_1'] + (int)$game['set_2'] < 3) {
+            return [];
+        }
+
+        $match = 'match_id="'.addslashes($game['match_id']).'" AND etap_id='.(int)$game['etap_id'];
+        $games = db_list('SELECT pair_number, set_1, set_2, start_game, end_game, table_game, win_player
+            FROM '.T_REITING.' WHERE '.$match.' AND turnir_id='.(int)$game['turnir_id']
+            .' AND pair_number BETWEEN 1 AND 5') ?: [];
+        $finished = [];
+        $unavailable = [];
+        foreach ($games as $single) {
+            $number = (int)$single['pair_number'];
+            if (!empty($single['win_player'])) {
+                $finished[$number] = true;
+            }
+            if (!empty($single['win_player']) || !empty($single['start_game']) || !empty($single['end_game'])
+                || !empty($single['table_game']) || !in_array((string)$single['set_1'], ['', '0'], true)
+                || !in_array((string)$single['set_2'], ['', '0'], true)) {
+                $unavailable[$number] = true;
+            }
+        }
+        if (!isset($finished[1], $finished[2], $finished[3])) {
+            return [];
+        }
+
+        return array_filter($this->getMatchPairs($game['match_id'], $game), static function ($pair) use ($unavailable) {
+            return in_array($pair['pair_number'], [4, 5], true) && !isset($unavailable[$pair['pair_number']]);
+        });
+    }
+
+    private function assignedRoundPlayersSql(int $turnirId): string
+    {
+        return 'SELECT l.player_id FROM bs_team_lineups l
+                JOIN '.T_ETAPS.' e ON e.id=l.etap_id WHERE e.turnir_id='.$turnirId.'
+            UNION SELECT p.team_a_player_id FROM bs_team_pairs p
+                JOIN '.T_ETAPS.' e ON e.id=p.etap_id WHERE e.turnir_id='.$turnirId.'
+            UNION SELECT p.team_b_player_id FROM bs_team_pairs p
+                JOIN '.T_ETAPS.' e ON e.id=p.etap_id WHERE e.turnir_id='.$turnirId.'
+            UNION SELECT pl_id_1 FROM '.T_REITING.' WHERE turnir_id='.$turnirId.' AND pair_number>0
+            UNION SELECT pl_id_2 FROM '.T_REITING.' WHERE turnir_id='.$turnirId.' AND pair_number>0';
+    }
+
+    private function saveSubstitution(): void
+    {
+        global $dsn;
+
+        $gameId = (int)poste('id');
+        $game = db_row('SELECT * FROM '.T_REITING.' WHERE id='.$gameId);
+        $number = (int)poste('substitution_pair');
+        $pairs = $game ? array_column($this->substitutionPairs($game), null, 'pair_number') : [];
+        if (!isset($pairs[$number])) {
+            window_mess('Заміна доступна після третьої гри, доки наступна гра ще не розпочалася.');
+            return;
+        }
+
+        $pair = $pairs[$number];
+        $turnirId = (int)$game['turnir_id'];
+        $leagueId = teamplayers_resolve_league_id($game['league_id'], $turnirId);
+        if (!$leagueId || !db_field('SELECT is_team_league FROM bs_leagues WHERE id='.$leagueId, 'is_team_league')) {
+            window_mess('Заміни доступні в матчах командної ліги.');
+            return;
+        }
+
+        $players = [];
+        $ratings = [];
+        $assignedSql = $this->assignedRoundPlayersSql($turnirId);
+        $assigned = array_fill_keys(array_column(db_list($assignedSql) ?: [], 'player_id'), true);
+        foreach (['a', 'b'] as $side) {
+            $playerId = (int)poste('substitute_'.$side);
+            $current = $pair['team_'.$side.'_player_id'];
+            if ($playerId === $current && $current > 0) {
+                $players[$side] = $current;
+                $ratings[$side] = 0;
+                continue;
+            }
+            if (isset($assigned[$playerId])) {
+                window_mess('Для заміни виберіть запасного, який ще не задіяний у цьому турі.');
+                return;
+            }
+            $teamId = $pair['team_'.$side.'_id'];
+            $roster = array_column(teamplayers_list($teamId, $leagueId, 'p.id, p.start_reiting') ?: [], null, 'id');
+            if (!isset($roster[$playerId])) {
+                window_mess('Виберіть гравців зі складів відповідних команд.');
+                return;
+            }
+            $players[$side] = $playerId;
+            $rating = db_field('SELECT end_reiting FROM '.T_TURNIR_PLAYERS.' WHERE turnir_id<'.$turnirId
+                .' AND player_id='.$playerId.' ORDER BY turnir_id DESC LIMIT 1', 'end_reiting');
+            $ratings[$side] = (int)($rating > 0 ? $rating : $roster[$playerId]['start_reiting']);
+        }
+        if ($players['a'] === $players['b']) {
+            window_mess('Для гри потрібні два різні гравці.');
+            return;
+        }
+
+        $oldA = $pair['team_a_player_id'];
+        $oldB = $pair['team_b_player_id'];
+        if ($players['a'] === $oldA && $players['b'] === $oldB) {
+            window_mess('Виберіть гравця для заміни.');
+            return;
+        }
+
+        // The next game may already have been generated. Update it together with its saved pair.
+        $sql = 'UPDATE bs_team_pairs p
+            JOIN '.T_REITING.' m ON m.id='.$gameId.' AND m.match_id=p.match_id AND m.etap_id=p.etap_id
+            LEFT JOIN '.T_REITING.' g ON g.match_id=p.match_id AND g.etap_id=p.etap_id
+                AND g.turnir_id=m.turnir_id AND g.pair_number=p.pair_number
+            LEFT JOIN ('.$assignedSql.') occupied ON occupied.player_id IN ('.$players['a'].', '.$players['b'].')
+                AND ((occupied.player_id='.$players['a'].' AND '.$players['a'].'<>'.$oldA.')
+                  OR (occupied.player_id='.$players['b'].' AND '.$players['b'].'<>'.$oldB.'))
+            SET g.rt_id_1_beg=CASE
+                    WHEN g.pl_id_1='.$oldA.' AND '.$players['a'].'<>'.$oldA.' THEN '.$ratings['a'].'
+                    WHEN g.pl_id_1='.$oldB.' AND '.$players['b'].'<>'.$oldB.' THEN '.$ratings['b'].'
+                    ELSE g.rt_id_1_beg END,
+                g.rt_id_2_beg=CASE
+                    WHEN g.pl_id_2='.$oldA.' AND '.$players['a'].'<>'.$oldA.' THEN '.$ratings['a'].'
+                    WHEN g.pl_id_2='.$oldB.' AND '.$players['b'].'<>'.$oldB.' THEN '.$ratings['b'].'
+                    ELSE g.rt_id_2_beg END,
+                g.pl_id_1=IF(g.pl_id_1='.$oldA.', '.$players['a'].', '.$players['b'].'),
+                g.pl_id_2=IF(g.pl_id_2='.$oldB.', '.$players['b'].', '.$players['a'].'),
+                p.team_a_player_id='.$players['a'].', p.team_b_player_id='.$players['b'].', p.updated_at=NOW()
+            WHERE p.pair_number='.$number.' AND p.team_a_player_id='.$oldA.' AND p.team_b_player_id='.$oldB.'
+                AND occupied.player_id IS NULL
+                AND m.set_1 IN ("1","2") AND m.set_2 IN ("1","2") AND (m.set_1="2" OR m.set_2="2")
+                AND (g.id IS NULL OR (
+                    COALESCE(g.start_game, "") IN ("", "0") AND COALESCE(g.end_game, "") IN ("", "0")
+                    AND COALESCE(g.table_game, 0)=0 AND COALESCE(g.win_player, 0)=0
+                    AND COALESCE(g.set_1, "") IN ("", "0") AND COALESCE(g.set_2, "") IN ("", "0")
+                    AND ((g.pl_id_1='.$oldA.' AND g.pl_id_2='.$oldB.')
+                      OR (g.pl_id_1='.$oldB.' AND g.pl_id_2='.$oldA.'))))';
+        window_mess(db_query($sql) && mysqli_affected_rows($dsn) > 0
+            ? 'Заміну збережено.'
+            : 'Склад гри змінився. Перевірте актуальний склад і стан гри.');
+    }
+
+    private function renderSubstitutions(array $game, int $leagueId, int $selectedPair): string
+    {
+        $pairs = $this->substitutionPairs($game);
+        if (in_array($selectedPair, [4, 5], true)) {
+            $pairs = array_filter($pairs, static fn ($pair) => $pair['pair_number'] === $selectedPair);
+            if (!$pairs) {
+                return '<p class="alert alert-info">Заміна в цій грі вже недоступна.</p>';
+            }
+        }
+        if (!$pairs) {
+            return '';
+        }
+
+        $assigned = array_fill_keys(array_column(db_list($this->assignedRoundPlayersSql((int)$game['turnir_id'])) ?: [], 'player_id'), true);
+        $html = '<section class="border rounded p-3 my-3"><h6>Заміни після третьої гри</h6>'
+            .'<p class="small text-muted">Для заміни доступні запасні, які ще не задіяні в цьому турі.</p>';
+        foreach ($pairs as $pair) {
+            $number = $pair['pair_number'];
+            $html .= '<form method="post" class="ajax_form row g-2 align-items-end mb-3">'
+                .'<input type="hidden" name="module" value="reiting">'
+                .'<input type="hidden" name="action" value="team_lineups">'
+                .'<input type="hidden" name="id" value="'.(int)$game['id'].'">'
+                .'<input type="hidden" name="league_id" value="'.$leagueId.'">'
+                .'<input type="hidden" name="save_substitution" value="1">'
+                .'<input type="hidden" name="substitution_pair" value="'.$number.'">'
+                .'<div class="col-12"><strong>Гра '.$number.'</strong></div>';
+            $hasReserves = false;
+            foreach (['a' => 'A', 'b' => 'B'] as $side => $label) {
+                $html .= '<label class="col-sm">Команда '.$label
+                    .'<select name="substitute_'.$side.'" class="form-select" required>';
+                $roster = array_column(teamplayers_list($pair['team_'.$side.'_id'], $leagueId, 'p.id, p.name') ?: [], 'name', 'id');
+                $current = $pair['team_'.$side.'_player_id'];
+                $reserves = array_diff_key($roster, $assigned, [$current => true]);
+                $hasReserves = $hasReserves || (bool)$reserves;
+                $roster = array_intersect_key($roster, [$current => true]) + $reserves;
+                if ($current > 0 && !isset($roster[$current])) {
+                    $roster = [$current => db_field('SELECT name FROM '.T_PLAYERS.' WHERE id='.$current, 'name') ?: '#'.$current] + $roster;
+                }
+                $html .= '<option value="" disabled'.(isset($roster[$current]) ? '' : ' selected').'>Виберіть гравця</option>';
+                foreach ($roster as $id => $name) {
+                    $html .= '<option value="'.(int)$id.'"'.($id == $current ? ' selected' : '').'>'
+                        .htmlspecialchars(stripslashes($name)).'</option>';
+                }
+                $html .= '</select>'.(!$reserves ? '<small class="text-muted">Немає доступних запасних</small>' : '').'</label>';
+            }
+            $html .= '<div class="col-sm-auto"><button type="submit" class="btn btn-primary"'
+                .($hasReserves ? '' : ' disabled').'>Зберегти заміну</button></div></form>';
+        }
+        return $html.'</section>';
+    }
+
     function show() {
-        $game_id = poste('id'); // ID записи из bs_reiting
+        $game_id = (int)poste('id');
         $turnir_id = poste('turnir_id');
         $league_id = poste('league_id');
         $etap_id = poste('etap_id');
@@ -689,11 +886,22 @@ class team_lineupsAction extends ActionModule {
 
         // Получаем информацию об игре
         $game = db_row('SELECT * FROM `'.T_REITING.'` WHERE id='.$game_id);
+        $selectedPair = (int)($game['pair_number'] ?? poste('substitution_pair'));
+        if (!empty($_POST['save_substitution'])) {
+            $selectedPair = (int)poste('substitution_pair');
+        }
+        if (!empty($game['pair_number']) && !empty($game['match_id'])) {
+            $game = db_row('SELECT * FROM `'.T_REITING.'`
+                WHERE match_id="'.addslashes($game['match_id']).'"
+                AND turnir_id='.(int)$game['turnir_id'].' AND etap_id='.(int)$game['etap_id'].'
+                AND COALESCE(pair_number, 0)=0 ORDER BY id LIMIT 1');
+        }
         if (empty($game)) {
             window_mess('Помилка: гру не знайдено');
             $this->content = '<div class="container-fluid"><div class="alert alert-danger">Помилка: гру не знайдено</div></div>';
             return;
         }
+        $game_id = (int)$game['id'];
         
         if (empty($turnir_id)) {
             $turnir_id = !empty($game['turnir_id']) ? $game['turnir_id'] : 0;
@@ -809,10 +1017,15 @@ class team_lineupsAction extends ActionModule {
         // Получаем сохраненные составы и пары для этого матча
         $team_lineups = $this->getMatchLineups($match_id, $game);
         $team_pairs = $this->getMatchPairs($match_id, $game);
+
+        $lineups_locked = (int)db_field('SELECT COUNT(*) as cnt FROM `'.T_REITING.'`
+            WHERE match_id="'.addslashes($match_id).'" AND etap_id='.(int)$game['etap_id'].'
+            AND pair_number > 0
+            AND (set_1 > 0 OR set_2 > 0 OR set_1 = "W" OR set_2 = "W")', 'cnt') > 0;
         
         // Обрабатываем смену команд местами (если пришел параметр swap_teams)
         $swap_teams = poste('swap_teams');
-        if (!empty($swap_teams) && $swap_teams == '1') {
+        if (!$lineups_locked && $swap_teams == '1') {
             // Сохраняем составы с оригинальными ключами (до смены команд)
             $original_lineup_a = !empty($team_lineups[$original_team_a_id]) ? $team_lineups[$original_team_a_id] : array();
             $original_lineup_b = !empty($team_lineups[$original_team_b_id]) ? $team_lineups[$original_team_b_id] : array();
@@ -927,17 +1140,6 @@ class team_lineupsAction extends ActionModule {
             db_query('UPDATE `'.T_REITING.'` SET team_a_id='.(int)$team_a_id.', team_b_id='.(int)$team_b_id.$pl_update.' WHERE id='.(int)$game_id);
         }
         
-        // Проверяем, заблокирован ли состав для этого конкретного матча
-        // Состав блокируется, если уже введен хотя бы один результат для игр этого матча
-        $match_id = $this->getMatchId($game);
-        $has_results = db_field('SELECT COUNT(*) as cnt FROM `'.T_REITING.'` 
-            WHERE match_id="'.addslashes($match_id).'" 
-            AND etap_id='.$etap_id.'
-            AND pair_number > 0
-            AND ((set_1 > 0 OR set_2 > 0 OR set_1 = "W" OR set_2 = "W")
-              AND NOT (set_1 = "0" AND set_2 = "0"))', 'cnt');
-        $lineups_locked = !empty($has_results) && (int)$has_results > 0 ? 1 : 0;
-        
         // Проверяем, что имена команд определены
         if (empty($team_a_name)) {
             $team_a_name = 'Команда A';
@@ -945,6 +1147,8 @@ class team_lineupsAction extends ActionModule {
         if (empty($team_b_name)) {
             $team_b_name = 'Команда B';
         }
+        $team_a_name = htmlspecialchars(stripslashes($team_a_name));
+        $team_b_name = htmlspecialchars(stripslashes($team_b_name));
         
         // Скрываем всю панель фильтров через CSS - только для страницы team_lineups
         // Используем специфичный класс контейнера team_lineups для ограничения области действия стилей
@@ -1045,14 +1249,16 @@ class team_lineupsAction extends ActionModule {
         // Определение команд A и B (можно поменять местами)
         $content .= '<div class="alert alert-info">';
         $content .= '<strong>Визначення команд:</strong> ';
-        $content .= '<button type="button" class="btn btn-sm btn-secondary" onclick="swapTeams()" id="swap_teams_btn">Поміняти місцями команди A і B</button>';
+        $content .= '<button type="button" class="btn btn-sm btn-secondary" onclick="swapTeams()" id="swap_teams_btn"'
+            .($lineups_locked ? ' disabled' : '').'>Поміняти місцями команди A і B</button>';
         $content .= '<input type="hidden" id="team_a_current_id" value="'.$team_a_id.'">';
         $content .= '<input type="hidden" id="team_b_current_id" value="'.$team_b_id.'">';
-        $content .= '<input type="hidden" id="team_a_current_name" value="'.htmlspecialchars($team_a_name).'">';
-        $content .= '<input type="hidden" id="team_b_current_name" value="'.htmlspecialchars($team_b_name).'">';
+        $content .= '<input type="hidden" id="team_a_current_name" value="'.$team_a_name.'">';
+        $content .= '<input type="hidden" id="team_b_current_name" value="'.$team_b_name.'">';
         $content .= '</div>';
         
         $content .= '<h5 id="match_title">Команда A: '.$team_a_name.' vs Команда B: '.$team_b_name.'</h5>';
+        $content .= $this->renderSubstitutions($game, (int)$league_id, $selectedPair);
         
         // Добавляем кнопку для исправления пар (если есть пары)
         if (!empty($team_pairs)) {
@@ -1351,11 +1557,11 @@ class team_lineupsAction extends ActionModule {
                     $content .= '<td><select name="pairs['.$i.'][team_a_player_id]" class="form-control team_a_player_select" data-pair="'.$i.'" '.(!empty($lineups_locked) ? 'disabled' : '').'>';
                     $content .= '<option value="">-- Виберіть гравця --</option>';
                     $player_index = 0;
-                    foreach ($lineup_a as $player_id) {
+                    foreach (array_unique(array_merge($lineup_a, $selected_a ? [$selected_a] : [])) as $player_id) {
                         $player_name = db_field('SELECT name FROM `'.T_PLAYERS.'` WHERE id='.$player_id, 'name');
                         $sel = ($selected_a == $player_id) ? 'selected' : '';
                         $label = !empty($team_a_labels[$player_index]) ? $team_a_labels[$player_index].' - ' : '';
-                        $content .= '<option value="'.$player_id.'" '.$sel.' data-label="'.$team_a_labels[$player_index].'">'.$label.$player_name.'</option>';
+                        $content .= '<option value="'.$player_id.'" '.$sel.' data-label="'.($team_a_labels[$player_index] ?? '').'">'.$label.htmlspecialchars(stripslashes((string)$player_name)).'</option>';
                         $player_index++;
                     }
                     $content .= '</select></td>';
@@ -1363,11 +1569,11 @@ class team_lineupsAction extends ActionModule {
                     $content .= '<td><select name="pairs['.$i.'][team_b_player_id]" class="form-control team_b_player_select" data-pair="'.$i.'" '.(!empty($lineups_locked) ? 'disabled' : '').'>';
                     $content .= '<option value="">-- Виберіть гравця --</option>';
                     $player_index = 0;
-                    foreach ($lineup_b as $player_id) {
+                    foreach (array_unique(array_merge($lineup_b, $selected_b ? [$selected_b] : [])) as $player_id) {
                         $player_name = db_field('SELECT name FROM `'.T_PLAYERS.'` WHERE id='.$player_id, 'name');
                         $sel = ($selected_b == $player_id) ? 'selected' : '';
                         $label = !empty($team_b_labels[$player_index]) ? $team_b_labels[$player_index].' - ' : '';
-                        $content .= '<option value="'.$player_id.'" '.$sel.' data-label="'.$team_b_labels[$player_index].'">'.$label.$player_name.'</option>';
+                        $content .= '<option value="'.$player_id.'" '.$sel.' data-label="'.($team_b_labels[$player_index] ?? '').'">'.$label.htmlspecialchars(stripslashes((string)$player_name)).'</option>';
                         $player_index++;
                     }
                     $content .= '</select></td>';
