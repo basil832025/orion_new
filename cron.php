@@ -12,7 +12,7 @@ require_once __DIR__ . '/func/error_func.php';  // налаштування
 require_once __DIR__ . '/func/dop_func.php';  // налаштування
 require_once __DIR__ . '/config/const_db.php';  // налаштування
 
-require_once __DIR__ . '/modules/turnirs/action/raschet_shtraph.php';  // класс штрафов
+require_once __DIR__ . '/modules/grp_turnirs/turnirs/action/raschet_shtraph.php';  // класс штрафов
 
 
 //echo ROOT;

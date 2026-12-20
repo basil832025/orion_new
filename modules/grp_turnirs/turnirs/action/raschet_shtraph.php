@@ -59,9 +59,8 @@ class Raschet_shtraphAction
           (SELECT end_reiting FROM bs_turnirplayers tp2,bs_turnirs t2
          WHERE tp2.turnir_id=t2.id AND t2.dat<"' . $today . '" AND  tp2.player_id=p.id -- AND virt=0  
 			order by  tp2.turnir_id DESC  LIMIT 1) end_reit,
-          p.*  FROM (SELECT *  from bs_players p ORDER BY p.reiting DESC LIMIT ' . $top . ') p 
-WHERE p.ispara=0  AND 
-p.id not in (SELECT  tp.player_id from bs_turnirs t, bs_turnirplayers tp
+          p.* FROM (SELECT * FROM bs_players p WHERE p.ispara=0 ORDER BY p.reiting DESC LIMIT ' . $top . ') p
+WHERE p.id not in (SELECT  tp.player_id from bs_turnirs t, bs_turnirplayers tp
  WHERE  tp.turnir_id=t.id AND p.id= tp.player_id AND virt=0  and
   dat between date_format(DATE_SUB("' . $today . '", INTERVAL ' . $cnt_mounth . ' month),"%Y-%m-01")
             and date_add(last_day(date_sub("' . $today . '", INTERVAL 1 month)),interval "23:59:59" HOUR_SECOND) GROUP BY  tp.player_id) ';
